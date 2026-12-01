@@ -21,6 +21,7 @@ use App\Modules\Files\Folders\FolderReach;
 use App\Modules\Files\Models\Category;
 use App\Modules\Files\Models\File;
 use App\Modules\Files\Models\Folder;
+use App\Modules\Files\Models\FileSelection;
 use App\Modules\Files\Models\ShareLink;
 use App\Modules\Files\Storage\ResolvingUploadDisk;
 use App\Modules\Files\Uploads\StoreUploadedFile;
@@ -448,6 +449,7 @@ class FilesController extends Controller
         ]);
 
         $validated = $request->validate([
+            'selection_id' => ['nullable', 'string', 'uuid'],
             'file_ids' => ['required', 'array', 'min:1', 'max:'.ZipDownloadsController::MAX_FILES],
             'file_ids.*' => ['integer'],
 
@@ -472,6 +474,19 @@ class FilesController extends Controller
             'remove_category_ids' => ['array'],
             'remove_category_ids.*' => ['integer', 'exists:categories,id'],
         ]);
+
+        // Reject a snapshot that has already been used — same batch twice
+        // would process files that may already have been changed or deleted.
+        if (isset($validated['selection_id'])) {
+            $snapshot = FileSelection::query()
+                ->where('id', $validated['selection_id'])
+                ->where('user_id', $user->id)
+                ->first();
+
+            abort_if($snapshot === null, 422, __('That selection is no longer valid. Select the files again.'));
+            abort_if($snapshot->used_at !== null, 422, __('This selection has already been applied. Select the files again.'));
+            abort_if(! $snapshot->matchesPayload($validated['file_ids'], []), 422, __('The selection has changed since it was made. Select the files again.'));
+        }
 
         $touchesNothing = $validated['folder_action'] === 'no_change'
             && $validated['description_action'] === 'no_change'
@@ -608,6 +623,10 @@ class FilesController extends Controller
             default => __(':updated of :requested selected files were updated. The rest were skipped because you don\'t have permission to make those changes.', ['updated' => $updated, 'requested' => $requested]),
         };
 
+        if (isset($snapshot)) {
+            $snapshot->update(['used_at' => now(), 'used_for' => 'bulk_edit']);
+        }
+
         return back()->with('success', $message);
     }
 
@@ -648,9 +667,21 @@ class FilesController extends Controller
         ListSize::enforce($request, ['file_ids' => ZipDownloadsController::MAX_FILES]);
 
         $validated = $request->validate([
+            'selection_id' => ['nullable', 'string', 'uuid'],
             'file_ids' => ['required', 'array', 'min:1', 'max:'.ZipDownloadsController::MAX_FILES],
             'file_ids.*' => ['integer'],
         ]);
+
+        if (isset($validated['selection_id'])) {
+            $snapshot = FileSelection::query()
+                ->where('id', $validated['selection_id'])
+                ->where('user_id', $user->id)
+                ->first();
+
+            abort_if($snapshot === null, 422, __('That selection is no longer valid. Select the files again.'));
+            abort_if($snapshot->used_at !== null, 422, __('This selection has already been applied. Select the files again.'));
+            abort_if(! $snapshot->matchesPayload($validated['file_ids'], []), 422, __('The selection has changed since it was made. Select the files again.'));
+        }
 
         $files = File::query()->whereIn('id', $validated['file_ids'])->get()
             ->filter(fn (File $file): bool => Gate::forUser($user)->allows('delete', $file));
@@ -665,6 +696,10 @@ class FilesController extends Controller
                 $this->activity->log(Action::FileDeleted, context: ['name' => $name]);
             }
         });
+
+        if (isset($snapshot)) {
+            $snapshot->update(['used_at' => now(), 'used_for' => 'bulk_delete']);
+        }
 
         return back()->with('success', trans_choice(':count file deleted.|:count files deleted.', $files->count(), ['count' => $files->count()]));
     }

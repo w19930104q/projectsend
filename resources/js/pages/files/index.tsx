@@ -202,23 +202,23 @@ export default function FilesIndex({
         fetch(`${route('files.selection')}?${params.toString()}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
             .then((response) => {
                 if (!response.ok) throw new Error(String(response.status));
-                return response.json() as Promise<{ folder_ids: number[]; file_ids: number[]; deletable_file_ids: number[] }>;
+                return response.json() as Promise<{ selection_id: string; folder_ids: number[]; file_ids: number[]; deletable_file_ids: number[] }>;
             })
             .then((ids) => {
                 // The filters moved on while this was in flight.
                 if (filterKeyRef.current !== requestedFor) return;
-                selection.replace({ folderIds: ids.folder_ids, fileIds: ids.file_ids, deletableFileIds: ids.deletable_file_ids });
+                selection.replace({ folderIds: ids.folder_ids, fileIds: ids.file_ids, deletableFileIds: ids.deletable_file_ids, selectionId: ids.selection_id });
             })
             .catch(() => setSelectAllFailed(true))
             .finally(() => setSelectingAll(false));
     };
 
-    const downloadSelectionAsZip = () => zip.start({ file_ids: [...selection.fileIds], folder_ids: [...selection.folderIds] });
+    const downloadSelectionAsZip = () => zip.start({ file_ids: [...selection.fileIds], folder_ids: [...selection.folderIds], ...(selection.selectionId ? { selection_id: selection.selectionId } : {}) });
 
     const bulkEditFiles = (payload: BulkEditPayload) =>
         router.patch(
             route('files.bulk-update'),
-            { file_ids: [...selection.fileIds], ...payload },
+            { file_ids: [...selection.fileIds], ...payload, ...(selection.selectionId ? { selection_id: selection.selectionId } : {}) },
             { preserveScroll: true, preserveState: false, onSuccess: () => clearSelection() },
         );
 
@@ -229,7 +229,7 @@ export default function FilesIndex({
 
     const bulkDeleteFiles = () =>
         router.delete(route('files.bulk-destroy'), {
-            data: { file_ids: deletableFileIds },
+            data: { file_ids: deletableFileIds, ...(selection.selectionId ? { selection_id: selection.selectionId } : {}) },
             preserveScroll: true,
             preserveState: false,
             onSuccess: () => clearSelection(),

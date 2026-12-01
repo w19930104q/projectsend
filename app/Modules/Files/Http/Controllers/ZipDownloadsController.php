@@ -17,6 +17,7 @@ use App\Modules\Files\Scanning\ScanStatus;
 use App\Modules\Files\Scanning\FileAvailability;
 use App\Modules\Files\Models\Folder;
 use App\Modules\Files\Models\ZipDownload;
+use App\Modules\Files\Models\FileSelection;
 use App\Modules\Files\Uploads\StoreUploadedFile;
 use App\Modules\Platform\Settings\Setting;
 use App\Modules\Platform\Settings\Settings;
@@ -76,6 +77,7 @@ class ZipDownloadsController extends Controller
             // Bounded before it becomes a whereIn: a JSON body is not
             // held to max_input_vars, and past the database's placeholder
             // limit the query fails outright.
+            'selection_id' => ['nullable', 'string', 'uuid'],
             'file_ids' => ['array', 'max:'.self::MAX_FILES],
             'file_ids.*' => ['integer'],
             'folder_ids' => ['array', 'max:1000'],
@@ -86,6 +88,17 @@ class ZipDownloadsController extends Controller
         $requestedFolderIds = array_map('intval', $validated['folder_ids'] ?? []);
 
         abort_if($requestedFileIds === [] && $requestedFolderIds === [], 422, __('Select at least one file or folder.'));
+
+        if (isset($validated['selection_id'])) {
+            $snapshot = FileSelection::query()
+                ->where('id', $validated['selection_id'])
+                ->where('user_id', $user->id)
+                ->first();
+
+            abort_if($snapshot === null, 422, __('That selection is no longer valid. Select the files again.'));
+            abort_if($snapshot->used_at !== null, 422, __('This selection has already been downloaded. Select the files again.'));
+            abort_if(! $snapshot->matchesPayload($requestedFileIds, $requestedFolderIds), 422, __('The selection has changed since it was made. Select the files again.'));
+        }
 
         // Silently drop anything the requester isn't allowed to see —
         // never reveal that a hidden item exists, matching this app's
@@ -165,6 +178,10 @@ class ZipDownloadsController extends Controller
         ]);
 
         BuildZipDownloadJob::dispatch($zipDownload->id);
+
+        if (isset($snapshot)) {
+            $snapshot->update(['used_at' => now(), 'used_for' => 'zip_download']);
+        }
 
         return response()->json(['id' => $zipDownload->id]);
     }

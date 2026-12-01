@@ -22,6 +22,7 @@ use App\Modules\Files\Folders\UndeletableFiles;
 use App\Modules\Files\Models\Category;
 use App\Modules\Files\Models\File;
 use App\Modules\Files\Models\Folder;
+use App\Modules\Files\Models\FileSelection;
 use App\Modules\Files\Scanning\NotScannedReason;
 use App\Modules\Files\Scanning\ScanningConfig;
 use App\Modules\Files\Scanning\ScanStatus;
@@ -233,12 +234,27 @@ class FoldersController extends Controller
 
         $files = $files->get();
 
+        $fileIds = array_map(intval(...), $files->pluck('id')->all());
+        $folderIds = array_map(intval(...), $folders->pluck('folders.id')->all());
+        $deletableFileIds = array_values(array_map(intval(...), $files
+            ->filter(fn (File $file): bool => Gate::forUser($user)->allows('delete', $file))
+            ->pluck('id')->all()));
+
+        $selection = FileSelection::query()->create([
+            'id' => (string) \Illuminate\Support\Str::uuid(),
+            'user_id' => $user->id,
+            'filter_hash' => hash('sha256', $request->getQueryString() ?: ''),
+            'file_ids' => $fileIds,
+            'folder_ids' => $folderIds,
+            'deletable_file_ids' => $deletableFileIds,
+            'snapshot_at' => now(),
+        ]);
+
         return response()->json([
-            'folder_ids' => array_map(intval(...), $folders->pluck('folders.id')->all()),
-            'file_ids' => array_map(intval(...), $files->pluck('id')->all()),
-            'deletable_file_ids' => array_values(array_map(intval(...), $files
-                ->filter(fn (File $file): bool => Gate::forUser($user)->allows('delete', $file))
-                ->pluck('id')->all())),
+            'selection_id' => $selection->id,
+            'folder_ids' => $folderIds,
+            'file_ids' => $fileIds,
+            'deletable_file_ids' => $deletableFileIds,
         ]);
     }
 

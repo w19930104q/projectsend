@@ -18,6 +18,7 @@ interface Carried {
     files: Set<SelectionKey>;
     folders: Set<SelectionKey>;
     deletable: Set<SelectionKey>;
+    selectionId: string | null;
 }
 
 /**
@@ -61,11 +62,12 @@ export function useSelection<K extends SelectionKey = number>({
     // (same scope), so its keys are this list's key type.
     const initial =
         carried.get(scope)?.resetKey === resetKey
-            ? (carried.get(scope) as unknown as { files: Set<K>; folders: Set<K>; deletable: Set<K> })
+            ? (carried.get(scope) as unknown as { files: Set<K>; folders: Set<K>; deletable: Set<K>; selectionId: string | null })
             : undefined;
     const [files, setFiles] = useState<Set<K>>(() => initial?.files ?? new Set());
     const [folders, setFolders] = useState<Set<K>>(() => initial?.folders ?? new Set());
     const [deletable, setDeletable] = useState<Set<K>>(() => initial?.deletable ?? new Set());
+    const [selectionId, setSelectionId] = useState<string | null>(() => initial?.selectionId ?? null);
     const anchor = useRef<SelectableRow<K> | null>(null);
 
     // Filters applied with preserveState keep the component mounted, so a
@@ -78,12 +80,13 @@ export function useSelection<K extends SelectionKey = number>({
         setFiles(new Set());
         setFolders(new Set());
         setDeletable(new Set());
+        setSelectionId(null);
     }, [resetKey]);
 
     useEffect(() => {
         if (files.size === 0 && folders.size === 0) carried.delete(scope);
-        else carried.set(scope, { resetKey, files, folders, deletable });
-    }, [scope, resetKey, files, folders, deletable]);
+        else carried.set(scope, { resetKey, files, folders, deletable, selectionId });
+    }, [scope, resetKey, files, folders, deletable, selectionId]);
 
     useEffect(
         () =>
@@ -150,10 +153,11 @@ export function useSelection<K extends SelectionKey = number>({
     const togglePage = (checked: boolean) => apply(rows, checked);
 
     /** Replaces the whole selection, e.g. with every row across all pages. */
-    const replace = (ids: { fileIds: K[]; folderIds: K[]; deletableFileIds?: K[] }) => {
+    const replace = (ids: { fileIds: K[]; folderIds: K[]; deletableFileIds?: K[]; selectionId?: string | null }) => {
         setFiles(new Set(ids.fileIds));
         setFolders(new Set(ids.folderIds));
         setDeletable(new Set(ids.deletableFileIds ?? []));
+        setSelectionId(ids.selectionId ?? null);
     };
 
     const clear = () => {
@@ -162,6 +166,7 @@ export function useSelection<K extends SelectionKey = number>({
         setFiles(new Set());
         setFolders(new Set());
         setDeletable(new Set());
+        setSelectionId(null);
     };
 
     return {
@@ -177,6 +182,7 @@ export function useSelection<K extends SelectionKey = number>({
         togglePage,
         replace,
         clear,
+        selectionId,
     };
 }
 
