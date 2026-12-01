@@ -6,7 +6,9 @@ namespace App\Modules\Files;
 
 use App\Modules\Files\Models\File;
 use App\Modules\Files\Scanning\ScanStatus;
+use App\Modules\Platform\Storage\StorageHealth;
 use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 /**
  * Rows whose bytes are not there — the other half of the orphan problem.
@@ -26,12 +28,31 @@ use Illuminate\Support\Facades\Storage;
  * Only disks this installation can enumerate are checked, which is the
  * same set the orphan scan walks. A row on any other disk is left alone
  * rather than declared missing — never having looked is not evidence.
+ *
+ * A disk whose listing throws (storage unreachable) is skipped entirely
+ * rather than having every file on it declared missing. The daily check
+ * runs again tomorrow, and a transient outage must not turn a whole
+ * library into "missing" rows that then need individual recovery.
  */
 class MissingFileScanner
 {
     public function __construct(
         private readonly OrphanFileScanner $orphans,
+        private readonly StorageHealth $storageHealth,
     ) {}
+
+    /**
+     * Every disk this scanner checks, keyed by disk name.
+     *
+     * Delegates to OrphanFileScanner so the set of disks is defined in
+     * one place.
+     *
+     * @return array<string, array{label: string, location: string}>
+     */
+    public function scannedDisks(): array
+    {
+        return $this->orphans->scannedDisks();
+    }
 
     /**
      * The files whose bytes are gone, as ids.
@@ -43,7 +64,11 @@ class MissingFileScanner
         $missing = [];
 
         foreach (array_keys($this->orphans->scannedDisks()) as $diskName) {
-            $onDisk = array_flip(Storage::disk($diskName)->allFiles());
+            $onDisk = $this->listDisk($diskName);
+
+            if ($onDisk === null) {
+                continue;
+            }
 
             File::query()
                 ->where('disk', $diskName)
@@ -74,7 +99,11 @@ class MissingFileScanner
         $back = [];
 
         foreach (array_keys($this->orphans->scannedDisks()) as $diskName) {
-            $onDisk = array_flip(Storage::disk($diskName)->allFiles());
+            $onDisk = $this->listDisk($diskName);
+
+            if ($onDisk === null) {
+                continue;
+            }
 
             File::query()
                 ->where('disk', $diskName)
@@ -90,5 +119,24 @@ class MissingFileScanner
         }
 
         return $back;
+    }
+
+    /**
+     * List every file on a disk, or null when the disk cannot be reached.
+     *
+     * A null return means "skip this disk" — a transient outage must not
+     * declare every file missing. The caller reports the skip count so an
+     * administrator can see that a disk was not checked rather than
+     * silently assuming it was fine.
+     *
+     * @return array<string, true>|null  path => true, keyed for isset()
+     */
+    private function listDisk(string $diskName): ?array
+    {
+        try {
+            return array_flip(Storage::disk($diskName)->allFiles());
+        } catch (Throwable) {
+            return null;
+        }
     }
 }

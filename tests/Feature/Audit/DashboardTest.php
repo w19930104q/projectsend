@@ -594,7 +594,7 @@ test('the top-clients widget names only clients on the viewer roster', function 
 test('system capacity distinguishes local file storage from a configured temporary upload volume', function () {
     $tempRoot = storage_path('app/separate-upload-volume');
     config(['projectsend.uploads.parts_path' => $tempRoot]);
-    $capacity = new class(app(App\Modules\Files\Uploads\LocalPartStore::class)) extends App\Modules\Platform\Storage\StorageCapacity
+    $capacity = new class(app(App\Modules\Files\Uploads\LocalPartStore::class), app(App\Modules\Platform\Storage\StorageHealth::class)) extends App\Modules\Platform\Storage\StorageCapacity
     {
         protected function freeBytes(string $path): int
         {

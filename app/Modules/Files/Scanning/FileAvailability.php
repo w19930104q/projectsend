@@ -6,6 +6,7 @@ namespace App\Modules\Files\Scanning;
 
 use App\Modules\Files\Events\FileBecameAvailable;
 use App\Modules\Files\Models\File;
+use App\Modules\Platform\Storage\StorageHealth;
 use Illuminate\Support\Facades\Event;
 
 /**
@@ -23,11 +24,25 @@ use Illuminate\Support\Facades\Event;
  * see their library at all times, with each file's state on it; what
  * availability governs is whether recipients and visitors see a file at
  * all, and whether its bytes may leave the server.
+ *
+ * Storage health is now part of the answer: a clean file on an
+ * unreachable object-storage disk is unavailable, and a missing file
+ * whose disk has recovered becomes available again. Both are decided by
+ * the same probe (StorageHealth), so the listing and the download never
+ * disagree about whether a file can be had.
  */
 class FileAvailability
 {
+    public function __construct(
+        private readonly StorageHealth $storageHealth,
+    ) {}
+
     public function isAvailable(File $file): bool
     {
+        if (! $this->storageIsReachable($file)) {
+            return false;
+        }
+
         return $file->scan_status->isAvailable();
     }
 
@@ -49,9 +64,18 @@ class FileAvailability
      * temporary in the pending case, which is exactly what "Locked" means
      * and what "Forbidden" does not. ProblemDetails renders it as JSON for
      * the API, which shares these controllers.
+     *
+     * A 503 (Service Unavailable) is used for storage-outage refusals:
+     * the bytes are there but the storage backend cannot be reached right
+     * now, which is temporary by nature and different from a file whose
+     * scan has not cleared.
      */
     public function guardDelivery(File $file): void
     {
+        if (! $this->storageIsReachable($file)) {
+            abort(503, __('The file storage is temporarily unavailable. Please try again in a moment.'));
+        }
+
         if ($this->isAvailable($file)) {
             return;
         }
@@ -84,5 +108,26 @@ class FileAvailability
         }
 
         Event::dispatch(new FileBecameAvailable($file));
+    }
+
+    /**
+     * Whether the file's backing storage is currently reachable.
+     *
+     * Separate from scan_status on purpose: a clean file on an
+     * unreachable disk is unavailable, and a missing file that has
+     * since recovered becomes available again — both decided by the
+     * same probe, the same version. Local disks are always reachable,
+     * so the check costs nothing for the common case.
+     *
+     * A null return (probe could not run) is treated as reachable —
+     * absence of evidence is not evidence of an outage.
+     */
+    private function storageIsReachable(File $file): bool
+    {
+        if (! $this->storageHealth->isRemote($file->disk)) {
+            return true;
+        }
+
+        return $this->storageHealth->isHealthy($file->disk) !== false;
     }
 }

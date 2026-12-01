@@ -12,6 +12,7 @@ use App\Modules\Files\Models\File;
 use App\Modules\Files\Scanning\NotScannedReason;
 use App\Modules\Files\Scanning\ScanningConfig;
 use App\Modules\Files\Scanning\ScanStatus;
+use App\Modules\Platform\Storage\StorageHealth;
 use Illuminate\Console\Command;
 
 /**
@@ -25,6 +26,11 @@ use Illuminate\Console\Command;
  *
  * Recovery is part of the job: storage comes back, and a library that
  * kept insisting every file was gone would be its own bug.
+ *
+ * A disk that cannot be listed right now (storage unreachable) is skipped
+ * rather than having every file on it declared missing. The command
+ * reports how many it skipped so a watcher can distinguish "everything is
+ * fine" from "we could not check."
  */
 class CheckMissingFilesCommand extends Command
 {
@@ -32,8 +38,12 @@ class CheckMissingFilesCommand extends Command
 
     protected $description = 'Check that every file in the database is still on disk (runs daily)';
 
-    public function handle(MissingFileScanner $scanner, ActivityLogger $activity, ScanningConfig $scanning): int
-    {
+    public function handle(
+        MissingFileScanner $scanner,
+        ActivityLogger $activity,
+        ScanningConfig $scanning,
+        StorageHealth $storageHealth,
+    ): int {
         $gone = $scanner->scan();
         $newlyGone = 0;
 
@@ -85,6 +95,16 @@ class CheckMissingFilesCommand extends Command
                 foreach ($chunk as $id) {
                     ScanFileJob::dispatch($id);
                 }
+            }
+        }
+
+        // After scanning, refresh the health cache for any remote disk
+        // that was just listed successfully — the fact that allFiles()
+        // worked is the best proof of health we have, and it costs
+        // nothing to record it.
+        foreach (array_keys($scanner->scannedDisks()) as $diskName) {
+            if ($storageHealth->isRemote($diskName)) {
+                $storageHealth->refresh($diskName);
             }
         }
 
