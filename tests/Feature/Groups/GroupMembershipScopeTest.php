@@ -712,3 +712,91 @@ test('the share endpoints answer the same for an id that is nobody and one off t
     expect(array_unique($messages))->toHaveCount(1)
         ->and($messages[0])->toBe('You can only share with the clients assigned to you.');
 });
+
+/*
+|--------------------------------------------------------------------------
+| Group membership changes take effect immediately, no re-login required
+|--------------------------------------------------------------------------
+*/
+
+test('a client removed from a group can no longer download files shared through it', function () {
+    $group = Group::query()->create(['name' => 'Revoked Group', 'slug' => 'revoked-group', 'public' => false]);
+    $group->members()->syncWithoutDetaching([$this->mine->id]);
+
+    $file = uploadNamedFile($this->admin, 'for-group-only');
+    shareFileWithGroup($file, $group);
+
+    // While a member, the client can see and download the file.
+    $this->actingAs($this->mine)
+        ->get("/files/{$file->id}/download")
+        ->assertOk();
+
+    // Remove from the group.
+    $this->actingAs($this->admin)
+        ->delete("/groups/{$group->id}/members/{$this->mine->id}")
+        ->assertRedirect();
+
+    forgetRequestState();
+
+    // Now the client must be blocked — no re-login, just the next request.
+    $this->actingAs($this->mine)
+        ->get("/files/{$file->id}/download")
+        ->assertForbidden();
+
+    // And the file must not appear in their listing.
+    expect(File::query()->visibleToClient($this->mine)->whereKey($file->id)->exists())->toBeFalse();
+});
+
+test('a client added to a group can immediately access its files without re-login', function () {
+    $group = Group::query()->create(['name' => 'Newly Joined', 'slug' => 'newly-joined', 'public' => false]);
+
+    $file = uploadNamedFile($this->admin, 'freshly-shared');
+    shareFileWithGroup($file, $group);
+
+    // Before membership, the client cannot see or download the file.
+    $this->actingAs($this->mine)
+        ->get("/files/{$file->id}/download")
+        ->assertForbidden();
+
+    expect(File::query()->visibleToClient($this->mine)->whereKey($file->id)->exists())->toBeFalse();
+
+    // Admin adds the client to the group.
+    $this->actingAs($this->admin)
+        ->post("/groups/{$group->id}/members", ['user_id' => $this->mine->id])
+        ->assertRedirect();
+
+    forgetRequestState();
+
+    // The very next request after joining — no re-login — must grant access.
+    $this->actingAs($this->mine)
+        ->get("/files/{$file->id}/download")
+        ->assertOk();
+
+    expect(File::query()->visibleToClient($this->mine)->whereKey($file->id)->exists())->toBeTrue();
+});
+
+test('group membership read from pivot table, not a cached relation', function () {
+    $group = Group::query()->create(['name' => 'Pivot Check', 'slug' => 'pivot-check', 'public' => false]);
+    $group->members()->syncWithoutDetaching([$this->mine->id]);
+
+    $file = uploadNamedFile($this->admin, 'pivot-file');
+    shareFileWithGroup($file, $group);
+
+    // Access the relation as a property on the User model instance to
+    // simulate any code path that might inadvertently cache it.
+    $this->mine->load('memberOfGroups');
+    expect($this->mine->relationLoaded('memberOfGroups'))->toBeTrue();
+
+    // Even with the relation loaded, the scope must use the DB directly.
+    // Verify the file is still reachable (membership is intact).
+    expect(File::query()->visibleToClient($this->mine)->whereKey($file->id)->exists())->toBeTrue();
+
+    // Now remove from the group via direct DB (simulating the pivot change).
+    $group->members()->detach($this->mine->id);
+
+    // The Eloquent relation on the in-memory model is still cached.
+    expect($this->mine->relationLoaded('memberOfGroups'))->toBeTrue();
+
+    // But scopeVisibleToClient must use the fresh pivot, so the file is gone.
+    expect(File::query()->visibleToClient($this->mine)->whereKey($file->id)->exists())->toBeFalse();
+});

@@ -406,7 +406,7 @@ class Folder extends Model
      */
     public static function sharedFolderIds(User $client): array
     {
-        $groupIds = $client->memberOfGroups()->pluck('groups.id')->all();
+        $groupIds = File::groupIdsForClient($client);
 
         $ids = FolderAssignment::query()
             ->where(function (Builder $query) use ($client, $groupIds): void {

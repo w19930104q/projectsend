@@ -26,6 +26,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Carbon;
 
 /**
@@ -509,8 +510,7 @@ class File extends Model
      */
     public function scopeVisibleToClient(Builder $query, User $client): void
     {
-        /** @var list<int> $groupIds */
-        $groupIds = $client->memberOfGroups()->pluck('groups.id')->all();
+        $groupIds = self::groupIdsForClient($client);
 
         $query->where(function (Builder $outer) use ($client, $groupIds): void {
             // Directly assigned, or via a group — on this file or on the
@@ -641,5 +641,22 @@ class File extends Model
             ->notExpired()
             ->notWithdrawn()
             ->available();
+    }
+
+    /**
+     * The group ids a client belongs to, read directly from the pivot
+     * table — never from a cached Eloquent relation. Every visibility
+     * check that depends on group membership goes through here so that
+     * adding or removing a member takes effect on the very next request.
+     *
+     * @return list<int>
+     */
+    public static function groupIdsForClient(User $client): array
+    {
+        return DB::table('group_members')
+            ->where('user_id', $client->id)
+            ->pluck('group_id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
     }
 }
