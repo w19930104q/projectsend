@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Files\Uploads;
 
 use App\Models\User;
+use App\Modules\Files\Models\File;
 use App\Modules\Files\Models\Folder;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
@@ -21,6 +22,7 @@ use Illuminate\Support\Facades\DB;
  * @property int $user_id
  * @property int|null $folder_id
  * @property int|null $previous_file_id
+ * @property int|null $completed_file_id
  * @property string $original_name
  * @property int $size
  * @property int $staged_bytes
@@ -28,6 +30,7 @@ use Illuminate\Support\Facades\DB;
  * @property string|null $description
  * @property string $status
  * @property-read User $user
+ * @property-read File|null $completedFile
  */
 class UploadSession extends Model
 {
@@ -51,6 +54,14 @@ class UploadSession extends Model
     public function folder(): BelongsTo
     {
         return $this->belongsTo(Folder::class);
+    }
+
+    /**
+     * @return BelongsTo<File, $this>
+     */
+    public function completedFile(): BelongsTo
+    {
+        return $this->belongsTo(File::class, "completed_file_id");
     }
 
     /**

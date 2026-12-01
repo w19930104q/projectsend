@@ -449,6 +449,33 @@ class ChunkedUploadsController extends Controller
      */
     private function finalise(UploadSession $session, User $user): JsonResponse
     {
+        // Idempotent: a completion whose HTTP response never reached the
+        // client may be retried. If this session already produced a File,
+        // return it rather than creating a duplicate — the bytes are stored,
+        // the row is real, and the client just never got the answer.
+        if ($session->completed_file_id !== null) {
+            $file = File::query()->find($session->completed_file_id);
+
+            if ($file !== null) {
+                // The session survived its first completion attempt (e.g.
+                // the process died after creating the File row but before
+                // deleting the session). Clean it up now and return what
+                // already exists.
+                $this->parts->abort($session);
+                $session->delete();
+
+                return response()->json([
+                    'location' => route('files.download', $file, false),
+                    'file_id' => $file->id,
+                    'version_error' => null,
+                ]);
+            }
+
+            // The completed file was deleted since; treat this as a fresh
+            // completion so the uploader isn't stuck with an unresolvable
+            // session.
+        }
+
         // Asked again here, not only in store(): an upload can stay open
         // for a day, and an administrator who restricts file types in the
         // meantime meant it for uploads not yet finished too. Nothing has
@@ -471,15 +498,22 @@ class ChunkedUploadsController extends Controller
             throw ValidationException::withMessages(['parts' => $exception->getMessage()]);
         }
 
+        // Now that the bytes are on the target disk, every check that
+        // follows must clean up that file on failure — and must NOT delete
+        // the parts, which are the client's only way to retry. The parts
+        // stay until the File row is safely in the database.
+
         // store()'s size check ran against the client-declared, unverified
         // size, so a small declared size would otherwise let an upload of any
         // size through here. Re-check the real assembled byte count against
-        // the same limit store() applies to everyone. No File row exists yet
-        // at this point, so cleanup only needs to undo what assemble() wrote.
+        // the same limit store() applies to everyone.
         $maxMb = (int) $this->settings->get(Setting::MaxFileSizeMb);
 
         if ($maxMb > 0 && $assembled['size'] > $maxMb * 1024 * 1024) {
             Storage::disk($assembled['disk'])->delete($assembled['path']);
+            // The file is too big — a retry cannot succeed, so clean up
+            // the parts too rather than leaving them for the sweeper.
+            $this->parts->abort($session);
             $session->delete();
 
             throw ValidationException::withMessages([
@@ -489,13 +523,15 @@ class ChunkedUploadsController extends Controller
 
         // store()'s quota check used a client-declared, unverified size —
         // re-check against the real assembled byte count before this
-        // becomes a File row. No File row exists yet at this point, so
-        // cleanup only needs to undo what assemble() just wrote.
+        // becomes a File row.
         if ($user->isClient()) {
             $quotaBytes = $this->storageUsage->quotaBytes($user);
 
             if ($quotaBytes > 0 && $this->storageUsage->usedBytes($user) + $assembled['size'] > $quotaBytes) {
                 Storage::disk($assembled['disk'])->delete($assembled['path']);
+                // The quota is exceeded — a retry cannot succeed until
+                // space is freed, so clean up the parts.
+                $this->parts->abort($session);
                 $session->delete();
 
                 throw ValidationException::withMessages([
@@ -537,17 +573,36 @@ class ChunkedUploadsController extends Controller
         $folder = $session->folder_id !== null ? Folder::query()->whereKey($session->folder_id)->first() : null;
         $folderId = $folder !== null && Folder::uploadableBy($user, $folder) ? $folder->id : null;
 
-        $file = $this->storeFile->create(
-            uploader: $user,
-            originalName: $session->original_name,
-            path: $assembled['path'],
-            mimeType: $mimeType,
-            size: $assembled['size'],
-            checksum: $assembled['checksum'],
-            description: $session->description,
-            folderId: $folderId,
-            disk: $assembled['disk'],
-        );
+        try {
+            $file = $this->storeFile->create(
+                uploader: $user,
+                originalName: $session->original_name,
+                path: $assembled['path'],
+                mimeType: $mimeType,
+                size: $assembled['size'],
+                checksum: $assembled['checksum'],
+                description: $session->description,
+                folderId: $folderId,
+                disk: $assembled['disk'],
+            );
+        } catch (\Throwable $failure) {
+            // The assembled file on the target disk has no matching row and
+            // must not become an orphan — delete it. The parts on the temp
+            // volume are untouched, so the client may retry the completion.
+            Storage::disk($assembled['disk'])->delete($assembled['path']);
+
+            throw $failure;
+        }
+
+        // The File row exists. Mark the session complete BEFORE touching the
+        // parts: if anything after this point fails, a retry will see
+        // completed_file_id and return the existing file instead of
+        // assembling a duplicate.
+        $session->update(['completed_file_id' => $file->id]);
+
+        // Now safe to free the temp space — the bytes are on the target
+        // disk and the database row is real.
+        $this->parts->abort($session);
 
         $previousFileId = $session->previous_file_id;
 

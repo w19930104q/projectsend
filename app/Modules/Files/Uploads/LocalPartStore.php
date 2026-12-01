@@ -198,19 +198,16 @@ class LocalPartStore
     /**
      * Stream-append parts in order onto the files disk, hashing as we go.
      *
-     * The parts stay on disk until the assembled bytes are safely on the
-     * target disk. ChunkedUploadsController's completion lock promises that
-     * "a later retry still works", and everything that can fail after the
-     * concatenation — reopening the copy, a disk refusing the write, the
-     * File row itself — happens while the client has nothing but this
-     * session to retry with. Unlinking each part as it was consumed left
-     * listParts() empty, so every later complete() answered "Upload is
-     * incomplete: missing parts" for good.
+     * The parts stay on disk after assembly — the caller (finalise()) is
+     * responsible for cleaning them up via abort() once the File row exists.
+     * This way a failure between assembly and the database insert leaves the
+     * parts intact for a retry, and the completion lock guarantees only one
+     * caller ever assembles at a time.
      *
      * The cost is temp space: peak usage is the whole file twice over
      * (every part, plus the assembled copy) rather than the file plus one
-     * part. Both are freed by the abort() below the moment the write lands,
-     * and by the failure path the moment it does not.
+     * part. Both are freed by the caller's abort() once the File row exists,
+     * and by the failure path the moment assembly fails.
      *
      * @return array{path: string, disk: string, size: int, checksum: string, mime_type: string}
      */
@@ -295,8 +292,6 @@ class LocalPartStore
 
             throw $failure;
         }
-
-        $this->abort($session);
 
         return [
             'path' => $targetPath,
